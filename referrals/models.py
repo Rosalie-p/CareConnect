@@ -1,9 +1,9 @@
 from django.db import models
 from django.conf import settings
-from django.db import models
 
 from facilities.models import Facility, Service
 from patients.models import Patient
+from django.core.exceptions import ValidationError
 
 
 class Referral(models.Model):
@@ -46,7 +46,24 @@ class Referral(models.Model):
 
     class Meta:
         ordering = ['-created_at']
+        
+    def clean(self):
+        # Let Django's own "required" messages show if fields are empty
+        if not (self.receiving_facility_id and self.service_id):
+            return
+
+        # Rule 1: can't refer a patient to the same facility
+        if self.referring_facility_id == self.receiving_facility_id:
+            raise ValidationError(
+                'The receiving facility must be different from the referring facility.'
+            )
+
+        # Rule 2: the receiving facility must offer the requested service.  
+        if not self.receiving_facility.services.filter(id=self.service_id).exists():
+            raise ValidationError(
+                'The receiving facility does not offer the requested service.'
+            )
 
     def __str__(self):
         return f'{self.patient} → {self.service} ({self.get_status_display()})'
-# Create your models here.
+
