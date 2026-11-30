@@ -79,3 +79,24 @@ class Referral(models.Model):
                 'The receiving facility does not offer the requested service.'
             )   
        
+class ReferralStatusHistory(models.Model):
+    referral = models.ForeignKey(
+        Referral, on_delete=models.CASCADE, related_name='status_history'
+    )
+    from_status = models.CharField(max_length=20, choices=Referral.Status.choices)
+    to_status = models.CharField(max_length=20, choices=Referral.Status.choices)
+    # changed_by, a ForeignKey to settings.AUTH_USER_MODEL
+    #       (on_delete=models.PROTECT, related_name='status_changes')
+    changed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name='status_changes'
+    )
+    #: changed_at, a DateTimeField that is set automatically when created
+    changed_at = models.DateTimeField(auto_now_add=True)
+    note = models.TextField(blank=True)
+
+    class Meta:
+        ordering = ['-changed_at']
+        verbose_name_plural = 'referral status histories'
+
+    def __str__(self):
+        return f'{self.referral_id}: {self.from_status} → {self.to_status}'       
