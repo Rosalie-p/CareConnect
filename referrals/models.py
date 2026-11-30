@@ -43,11 +43,26 @@ class Referral(models.Model):
 
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
-
+    ALLOWED_TRANSITIONS = {
+        'pending': ['accepted', 'rejected', 'cancelled'],
+        'accepted': ['in_progress', 'cancelled'],
+        'in_progress': ['completed', 'cancelled'],
+        'completed': [],
+        'rejected': [],
+        'cancelled': [],
+    }
     class Meta:
         ordering = ['-created_at']
-        
+
     def clean(self):
+        # Rule 3: status can only move along allowed transitions
+        if self.pk:
+            old_status = Referral.objects.get(pk=self.pk).status
+            if old_status != self.status and self.status not in self.ALLOWED_TRANSITIONS[old_status]:
+                raise ValidationError(
+                    f'Cannot change status from {old_status} to {self.status}.'
+                )
+
         # Let Django's own "required" messages show if fields are empty
         if not (self.receiving_facility_id and self.service_id):
             return
@@ -58,12 +73,9 @@ class Referral(models.Model):
                 'The receiving facility must be different from the referring facility.'
             )
 
-        # Rule 2: the receiving facility must offer the requested service.  
+        # Rule 2: the receiving facility must offer the requested service.
         if not self.receiving_facility.services.filter(id=self.service_id).exists():
             raise ValidationError(
                 'The receiving facility does not offer the requested service.'
-            )
-
-    def __str__(self):
-        return f'{self.patient} → {self.service} ({self.get_status_display()})'
-
+            )   
+       
