@@ -1,9 +1,9 @@
-from django.db import models
 from django.conf import settings
+from django.core.exceptions import ValidationError
+from django.db import models, transaction
 
 from facilities.models import Facility, Service
 from patients.models import Patient
-from django.core.exceptions import ValidationError
 
 
 class Referral(models.Model):
@@ -19,6 +19,15 @@ class Referral(models.Model):
         ROUTINE = 'routine', 'Routine'
         URGENT = 'urgent', 'Urgent'
         EMERGENCY = 'emergency', 'Emergency'
+
+    ALLOWED_TRANSITIONS = {
+        'pending': ['accepted', 'rejected', 'cancelled'],
+        'accepted': ['in_progress', 'cancelled'],
+        'in_progress': ['completed', 'cancelled'],
+        'completed': [],
+        'rejected': [],
+        'cancelled': [],
+    }
 
     patient = models.ForeignKey(
         Patient, on_delete=models.PROTECT, related_name='referrals'
@@ -43,16 +52,12 @@ class Referral(models.Model):
 
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
-    ALLOWED_TRANSITIONS = {
-        'pending': ['accepted', 'rejected', 'cancelled'],
-        'accepted': ['in_progress', 'cancelled'],
-        'in_progress': ['completed', 'cancelled'],
-        'completed': [],
-        'rejected': [],
-        'cancelled': [],
-    }
+
     class Meta:
         ordering = ['-created_at']
+
+    def __str__(self):
+        return f'{self.patient} → {self.service} ({self.get_status_display()})'
 
     def clean(self):
         # Rule 3: status can only move along allowed transitions
@@ -77,20 +82,42 @@ class Referral(models.Model):
         if not self.receiving_facility.services.filter(id=self.service_id).exists():
             raise ValidationError(
                 'The receiving facility does not offer the requested service.'
-            )   
-       
+            )
+
+    @transaction.atomic
+    def change_status(self, new_status, user, note=''):
+        """Move to a new status, enforce the workflow and record who did it."""
+        if new_status == self.status:
+            raise ValidationError(f'The referral is already {self.get_status_display().lower()}.')
+        if new_status not in self.ALLOWED_TRANSITIONS.get(self.status, []):
+            raise ValidationError(
+                f'Cannot change status from {self.status} to {new_status}.'
+            )
+
+        old_status = self.status
+        self.status = new_status
+        if new_status == self.Status.REJECTED:
+            self.rejection_reason = note
+        self.save(update_fields=['status', 'rejection_reason', 'updated_at'])
+
+        ReferralStatusHistory.objects.create(
+            referral=self,
+            from_status=old_status,
+            to_status=new_status,
+            changed_by=user,
+            note=note,
+        )
+
+
 class ReferralStatusHistory(models.Model):
     referral = models.ForeignKey(
         Referral, on_delete=models.CASCADE, related_name='status_history'
     )
     from_status = models.CharField(max_length=20, choices=Referral.Status.choices)
     to_status = models.CharField(max_length=20, choices=Referral.Status.choices)
-    # changed_by, a ForeignKey to settings.AUTH_USER_MODEL
-    #       (on_delete=models.PROTECT, related_name='status_changes')
     changed_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name='status_changes'
     )
-    #: changed_at, a DateTimeField that is set automatically when created
     changed_at = models.DateTimeField(auto_now_add=True)
     note = models.TextField(blank=True)
 
@@ -99,4 +126,4 @@ class ReferralStatusHistory(models.Model):
         verbose_name_plural = 'referral status histories'
 
     def __str__(self):
-        return f'{self.referral_id}: {self.from_status} → {self.to_status}'       
+        return f'{self.referral_id}: {self.from_status} → {self.to_status}'
